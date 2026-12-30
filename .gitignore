@@ -4,6 +4,7 @@
 routes/
 routes.yml
 topics-*.json
+senders-*.json
 *.log
 *.bak
 __pycache__/

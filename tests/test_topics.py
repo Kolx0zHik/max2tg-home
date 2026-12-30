@@ -118,3 +118,38 @@ async def test_replies(config, case):
 def test_forum_captions_keep_original_text(caption):
     msg = NS(is_topic_message=True, chat=NS(type="supergroup"), from_user=NS(full_name="Owner"))
     assert _with_sender_prefix(msg, caption) == (caption, [])
+
+
+async def test_delegate_photo_and_revoke(config):
+    owner = NS(id=10, is_bot=False)
+    guest = NS(id=11, is_bot=False, full_name="Guest")
+    other = NS(id=12, is_bot=False)
+    members = {u.id: NS(user=u, status="creator" if u == owner else "member")
+               for u in (owner, guest, other)}
+    bot = NS(id=5, get_chat_member=AsyncMock(side_effect=lambda group, uid: members[uid]))
+    chat = NS(id=-1001, type="supergroup")
+    common = dict(chat=chat, chat_id=chat.id, message_thread_id=17, sender_chat=None,
+                  is_topic_message=True, forum_topic_created=None, reply_text=AsyncMock())
+    photo = NS(**common, text=None, caption="Тест", photo=[object()], from_user=guest,
+               reply_to_message=None, media_group_id=None)
+    cmd = NS(**common, text="/allow", from_user=other, reply_to_message=photo)
+    client = AsyncMock()
+    client.upload_photo.return_value = {"_type": "PHOTO", "photoToken": "dummy"}
+    topics = load(config)
+    ctx = NS(bot=bot, bot_data={"topics": topics, "max_client": client}, user_data={})
+    await topics.access_command(NS(message=cmd), ctx)
+    assert not topics.senders
+    cmd.from_user = owner
+    await topics.access_command(NS(message=cmd), ctx)
+    assert load(config).senders == {guest.id}
+    assert not await topics.authorized(photo, bot)
+    assert not await topics.authorized(NS(**common, from_user=other), bot, owner_only=False)
+    with patch("app.tg_handler._download_media", return_value=b"image"):
+        await _topic_reply(NS(message=photo, effective_chat=chat, update_id=19), ctx)
+    client.upload_photo.assert_awaited_once_with(b"image")
+    client.send_message.assert_awaited_once_with(-10, "Тест", [], attaches=[client.upload_photo.return_value])
+    members[guest.id].status = "left"
+    assert await topics.reply_target(photo, bot) is None
+    cmd.text = "/revoke"
+    await topics.access_command(NS(message=cmd), ctx)
+    assert not load(config).senders

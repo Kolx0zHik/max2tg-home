@@ -34,6 +34,11 @@ class Topics:
         self.routes = {}
         self.lock = asyncio.Lock()
         self.path = Path(path).with_name(f"topics-{self.group}.json")
+        self.access_path = self.path.with_name(f"senders-{self.group}.json")
+        ids = json.loads(self.access_path.read_text()) if self.access_path.exists() else []
+        if not isinstance(ids, list) or not all(_integer(i) and i > 0 for i in ids):
+            raise ValueError("Invalid Telegram sender list")
+        self.senders = set(ids)
         saved = json.loads(self.path.read_text()) if self.path.exists() else {}
         if not isinstance(saved, dict):
             raise ValueError("Invalid topic state")
@@ -102,7 +107,7 @@ class Topics:
         log.info("Forum routes ready: %d bound, %d waiting", len(self.bound),
                  len(self.routes) - len(self.bound))
 
-    async def owner(self, message, bot):
+    async def authorized(self, message, bot, *, owner_only=True):
         user = message.from_user
         if (message.chat_id != self.group or not message.is_topic_message
                 or not message.message_thread_id or message.message_thread_id <= 1
@@ -110,14 +115,50 @@ class Topics:
             return False
         try:
             member = await bot.get_chat_member(self.group, user.id)
-            return member.status == "creator" and member.user.id == user.id
+            if member.user.id != user.id:
+                return False
+            return member.status == "creator" or (
+                not owner_only and user.id in self.senders and member.status in ("member", "administrator")
+            )
         except TelegramError:
-            log.warning("Cannot verify forum owner; request denied")
+            log.warning("Cannot verify forum membership; request denied")
             return False
+
+    async def access_command(self, update, context):
+        message = update.message
+        if not message or not await self.authorized(message, context.bot):
+            return
+        parent = message.reply_to_message
+        target = parent.from_user if parent else None
+        grant = message.text.split()[0].split("@")[0].lower() == "/allow"
+        if (not target or target.is_bot or parent.sender_chat or parent.chat_id != self.group
+                or parent.message_thread_id != message.message_thread_id
+                or target.id == message.from_user.id or parent.forum_topic_created):
+            await message.reply_text("Ответьте командой на сообщение участника в этой теме.")
+            return
+        try:
+            if grant:
+                member = await context.bot.get_chat_member(self.group, target.id)
+                if member.user.id != target.id or member.status not in ("member", "administrator"):
+                    await message.reply_text("Участник недоступен. Доступ не изменён.")
+                    return
+            async with self.lock:
+                updated = self.senders | {target.id} if grant else self.senders - {target.id}
+                tmp = self.access_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(sorted(updated)), encoding="utf-8")
+                os.replace(tmp, self.access_path)
+                self.senders = updated
+        except (OSError, TelegramError):
+            log.warning("Cannot update forum senders")
+            await message.reply_text("Не удалось изменить доступ.")
+            return
+        status = "разрешена" if grant else "запрещена"
+        await message.reply_text(f"{target.full_name}: отправка в MAX через подключённый аккаунт "
+                                 f"{status} во всех темах с обратной отправкой.", disable_notification=True)
 
     async def bind_command(self, update, context):
         message = update.message
-        if not message or not await self.owner(message, context.bot):
+        if not message or not await self.authorized(message, context.bot):
             return
         try:
             number, = context.args
@@ -149,7 +190,7 @@ class Topics:
         for chat, topic in self.bound.items():
             route = self.routes[chat]
             if topic == message.message_thread_id and route.replies and (not direct or route.direct):
-                if await self.owner(message, bot):
+                if await self.authorized(message, bot, owner_only=False):
                     return route
                 break
         return None

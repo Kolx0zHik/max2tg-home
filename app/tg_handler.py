@@ -608,7 +608,10 @@ async def _on_media_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if picker is not None and max_client.album_session is not picker.session:
             await update.message.reply_text(_MAX_UNAVAILABLE, disable_notification=True)
             return
-        attach = await max_client.upload_file(data, filename)
+        if update.message.photo and "topics" in context.bot_data:
+            attach = await max_client.upload_photo(data)
+        else:
+            attach = await max_client.upload_file(data, filename)
         if picker is not None and max_client.album_session is not picker.session:
             await update.message.reply_text(_MAX_UNAVAILABLE, disable_notification=True)
             return
@@ -834,6 +837,7 @@ def build_tg_app(token: str, max_client: MaxClient, allowed_chat_id: str,
 
     if topics is not None:
         app.bot_data["topics"] = topics
+        app.add_handler(CommandHandler(["allow", "revoke"], topics.access_command, filters=chat_filter))
         app.add_handler(CommandHandler("bind", topics.bind_command, filters=chat_filter))
         app.add_handler(CommandHandler("cancel", _on_cancel, filters=chat_filter))
         app.add_handler(MessageHandler((filters.TEXT | media_filter) & ~filters.COMMAND & chat_filter, _topic_reply))
