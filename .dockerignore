@@ -1,4 +1,10 @@
 .env
+.env.*
+routes/
+routes.yml
+topics-*.json
+*.log
+*.bak
 .env.example
 .git
 .dockerignore

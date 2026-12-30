@@ -519,6 +519,9 @@ async def _on_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 def _with_sender_prefix(message, text: str) -> tuple[str, list]:
     """In a group, prefix the text with who wrote it and mark the name bold for Max."""
+    # Forum replies must not expose the Telegram display name in MAX.
+    if getattr(message, "is_topic_message", False) is True:
+        return text, []
     if message.chat.type not in [telegram.constants.ChatType.GROUP, telegram.constants.ChatType.SUPERGROUP]:
         return text, []
     name = message.from_user.full_name
@@ -779,8 +782,35 @@ async def _upload_album(album: _Album, messages: list[Message]) -> str | None:
     return f"✅ Альбом отправлен ({len(attaches)} влож.) → <b>{label}</b>"
 
 
+async def _topic_reply(update, context):
+    message = update.message
+    if message is None or message.from_user is None or message.sender_chat:
+        return
+    if message.media_group_id:
+        groups = context.bot_data.get(_ALBUMS_KEY)
+        key = (message.chat_id, message.from_user.id, message.media_group_id)
+        if groups and key in groups.active:
+            album = groups.active[key]
+            if next(iter(album.items.values())).message_thread_id == message.message_thread_id:
+                await _collect_album(update, context)
+            return
+    route = await context.bot_data["topics"].reply_target(message, context.bot)
+    if route is None:
+        return
+    # Scope the upstream reply selection to this update only.
+    _set_reply(update, context, route.chat, route.name)
+    context.user_data.pop(_REPLY_ORIGIN_KEY, None)
+    try:
+        if message.text:
+            await _on_text_reply(update, context)
+        else:
+            await _on_media_reply(update, context)
+    finally:
+        _take_reply(context.user_data)
+
+
 def build_tg_app(token: str, max_client: MaxClient, allowed_chat_id: str,
-                  proxy_url: str | None = None, read_timeout: int | None = None, write_timeout: int | None = None, base_url: str | None = None,) -> Application:
+                  proxy_url: str | None = None, read_timeout: int | None = None, write_timeout: int | None = None, base_url: str | None = None, topics=None) -> Application:
     """Build and configure the Telegram Application with handlers."""
     builder = Application.builder().token(token)
     if proxy_url:
@@ -802,6 +832,12 @@ def build_tg_app(token: str, max_client: MaxClient, allowed_chat_id: str,
         | filters.VOICE | filters.AUDIO | filters.ANIMATION
     )
 
+    if topics is not None:
+        app.bot_data["topics"] = topics
+        app.add_handler(CommandHandler("bind", topics.bind_command, filters=chat_filter))
+        app.add_handler(CommandHandler("cancel", _on_cancel, filters=chat_filter))
+        app.add_handler(MessageHandler((filters.TEXT | media_filter) & ~filters.COMMAND & chat_filter, _topic_reply))
+        return app
     app.add_handler(CallbackQueryHandler(_on_reply_button, pattern=r"^reply:"))
     app.add_handler(CallbackQueryHandler(
         _on_chat_picker_button, pattern=r"^chats:[0-9a-f]{16}:(?:prev|next|refresh|cancel|pick[0-9]{1,2})\Z",

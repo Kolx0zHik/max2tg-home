@@ -1,0 +1,155 @@
+"""Explicit one-to-one MAX chat / Telegram forum routes."""
+import asyncio
+import json
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+from telegram.error import TelegramError
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Route:
+    chat: int
+    name: str
+    topic: int | str
+    replies: bool
+    direct: bool
+
+
+def _integer(value):
+    return type(value) is int and value != 0 and -(2**63) <= value < 2**63
+
+
+class Topics:
+    def __init__(self, path, group, chats, excluded=None):
+        config = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+        self.group = int(group)
+        if config["telegram_chat_id"] != self.group or self.group >= 0:
+            raise ValueError("routes.yml: wrong Telegram group")
+        self.routes = {}
+        self.lock = asyncio.Lock()
+        self.path = Path(path).with_name(f"topics-{self.group}.json")
+        saved = json.loads(self.path.read_text()) if self.path.exists() else {}
+        if not isinstance(saved, dict):
+            raise ValueError("Invalid topic state")
+        self.bound = {}
+        for item in config["routes"]:
+            route = Route(item["max_chat_id"], item["name"], item["telegram_topic_id"],
+                          item.get("reply_enabled", False), item.get("direct_enabled", False))
+            if (not _integer(route.chat) or route.chat in self.routes
+                    or not isinstance(route.name, str) or not 1 <= len(route.name.strip()) <= 128
+                    or type(route.replies) is not bool or type(route.direct) is not bool):
+                raise ValueError("Invalid or duplicate MAX route")
+            self.routes[route.chat] = route
+            topic = route.topic
+            if topic in ("bind", "auto"):
+                if str(route.chat) not in saved:
+                    continue
+                topic = saved[str(route.chat)]
+            self._check(route.chat, topic)
+            self.bound[route.chat] = topic
+        allowed = {int(i) for i in (chats or "").split(",") if i.strip()}
+        blocked = {int(i) for i in (excluded or "").split(",") if i.strip()}
+        if not self.routes or allowed != self.routes.keys() or blocked & allowed:
+            raise ValueError("routes.yml must match MAX_CHAT_IDS and exclusions")
+
+    def _check(self, chat, topic):
+        if not _integer(topic) or topic <= 1:
+            raise ValueError("Expected a non-General forum topic")
+        if topic in self.bound.values() or chat in self.bound:
+            raise ValueError("Route or topic already assigned")
+
+    def _save(self):
+        tmp = self.path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(self.bound, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+
+    async def bind(self, chat, topic):
+        async with self.lock:
+            if self.routes[chat].topic != "bind":
+                raise ValueError("Static or automatic route")
+            if self.bound.get(chat) == topic and topic is not None:
+                return
+            self._check(chat, topic)
+            self.bound[chat] = topic
+            try:
+                self._save()
+            except BaseException:
+                del self.bound[chat]
+                raise
+
+    async def start(self, bot):
+        if not (await bot.get_chat(self.group)).is_forum:
+            raise ValueError("TG_CHAT_ID must be a forum")
+        for route in self.routes.values():
+            if route.topic == "auto" and route.chat not in self.bound:
+                # Persist intent before the API call. Never repeat an uncertain creation.
+                self.bound[route.chat] = "pending"
+                self._save()
+                created = await bot.create_forum_topic(self.group, route.name)
+                del self.bound[route.chat]
+                self._check(route.chat, created.message_thread_id)
+                self.bound[route.chat] = created.message_thread_id
+                self._save()
+        log.info("Forum routes ready: %d bound, %d waiting", len(self.bound),
+                 len(self.routes) - len(self.bound))
+
+    async def owner(self, message, bot):
+        user = message.from_user
+        if (message.chat_id != self.group or not message.is_topic_message
+                or not message.message_thread_id or message.message_thread_id <= 1
+                or message.sender_chat or not user or user.is_bot):
+            return False
+        try:
+            member = await bot.get_chat_member(self.group, user.id)
+            return member.status == "creator" and member.user.id == user.id
+        except TelegramError:
+            log.warning("Cannot verify forum owner; request denied")
+            return False
+
+    async def bind_command(self, update, context):
+        message = update.message
+        if not message or not await self.owner(message, context.bot):
+            return
+        try:
+            number, = context.args
+            route = dict(enumerate(self.routes.values(), 1))[int(number)]
+            await self.bind(route.chat, message.message_thread_id)
+        except (ValueError, KeyError):
+            text = "Проверьте номер чата. Уже назначенные темы и чаты нельзя переназначить командой."
+        except OSError:
+            log.exception("Cannot save topic mapping")
+            text = "Не удалось сохранить привязку."
+        else:
+            text = f"Тема привязана к MAX: {route.name}"
+        await message.reply_text(text, disable_notification=True)
+
+    async def reply_target(self, message, bot):
+        if not message or message.chat_id != self.group:
+            return None
+        parent = message.reply_to_message
+        # Telegram may attach the topic creation service message to a plain post.
+        direct = parent is None or (
+            parent.chat_id == self.group and getattr(parent, "forum_topic_created", None)
+            and parent.message_id == message.message_thread_id
+        )
+        if not direct and (not parent.from_user or parent.from_user.id != bot.id
+                           or parent.chat_id != self.group or parent.message_thread_id != message.message_thread_id):
+            return None
+        if (message.text or getattr(message, "caption", None) or "").lstrip().startswith("/"):
+            return None
+        for chat, topic in self.bound.items():
+            route = self.routes[chat]
+            if topic == message.message_thread_id and route.replies and (not direct or route.direct):
+                if await self.owner(message, bot):
+                    return route
+                break
+        return None

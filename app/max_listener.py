@@ -303,7 +303,7 @@ def _human_size(n: int) -> str:
 def create_max_client(
     max_token: str, max_device_id: str, sender: TelegramSender, max_chat_ids: str | None = None,
     debug: bool = False, reply_enabled: bool = False, proxy_url: str | None = None,
-    exclude_chat_ids: str | None = None,
+    exclude_chat_ids: str | None = None, topics=None,
 ) -> MaxClient:
     client = MaxClient(token=max_token, device_id=max_device_id, debug=debug, chat_ids=max_chat_ids,
                         proxy_url=proxy_url, exclude_chat_ids=exclude_chat_ids)
@@ -365,26 +365,30 @@ def create_max_client(
         _last_notif_time = datetime.now()
         await sender.send("⚠️ <b>Max:</b> соединение потеряно, переподключение...")
 
+    root_sender = sender
+
     @client.on_message
     async def handle_message(msg: MaxMessage):
-        log.info(
-            "New message: chat=%s sender=%s is_self=%s text=%r attaches=%d",
-            msg.chat_id,
-            msg.sender_id,
-            msg.is_self,
-            (msg.text[:80] + "…") if len(msg.text) > 80 else msg.text,
-            len(msg.attaches),
-        )
-
         if msg.is_self:
             return
+        sender = root_sender
+        if topics is not None:
+            if msg.chat_id not in topics.routes:
+                return
+            topic = topics.bound.get(msg.chat_id)
+            if topic is not None:
+                sender = root_sender.in_topic(topic)
 
         sender_name = await resolver.resolve_user(msg.sender_id)
         chat_label = ""
-        if msg.chat_id is not None and (sender_name is None or len(client.chat_ids) != 1):
+        if topics is not None and msg.chat_id in topics.bound:
+            # The forum topic already identifies the chat. Hide unresolved IDs.
+            if sender_name == str(msg.sender_id):
+                sender_name = None
+        elif msg.chat_id is not None and (sender_name is None or len(client.chat_ids) != 1):
             chat_label = escape(resolver.chat_name(msg.chat_id))
         header_text = _header(escape(sender_name or ""), chat_label, resolver.is_dm(msg.chat_id))
-        kb = reply_keyboard(msg.chat_id) if reply_enabled else None
+        kb = reply_keyboard(msg.chat_id) if reply_enabled and topics is None else None
 
         link = msg.link
         link_type = link.get("type") if isinstance(link, dict) else None

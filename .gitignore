@@ -1,4 +1,11 @@
 .env
+.env.*
+!.env.example
+routes/
+routes.yml
+topics-*.json
+*.log
+*.bak
 __pycache__/
 *.pyc
 .venv/

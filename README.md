@@ -1,4 +1,23 @@
-# max2tg
+# max2tg-home
+
+Форк [Aist/max2tg](https://github.com/Aist/max2tg) с маршрутизацией по темам Telegram.
+Образ: `ghcr.io/kolx0zhik/max2tg-home:latest`.
+
+### Запуск с темами
+
+1. Создайте группу Telegram с темами и добавьте бота администратором.
+2. Скопируйте `.env.example` в `.env`, а `routes.example.yml` в `routes/routes.yml`.
+3. В `.env` задайте токены, `TG_CHAT_ID` и `MAX_CHAT_IDS`. Укажите те же ID в `routes/routes.yml`.
+4. Выполните `docker compose pull` и `docker compose up -d`.
+
+**Обратная отправка:** `REPLY_ENABLED=true` и `reply_enabled: true` разрешают
+владельцу группы отвечать на сообщения бота. С `direct_enabled: true` обычные
+сообщения владельца в этой теме сразу отправляются в соответствующий чат MAX.
+Будьте внимательны: все участники группы видят сообщения из MAX.
+В режиме тем `/chats` отключена. [Подробности и настройки](TOPICS.md).
+
+Ниже — документация исходного проекта. Описание кнопки ответа и `/chats`
+относится к запуску без `ROUTES_FILE`.
 
 Пересылка сообщений из мессенджера **Max** (max.ru) в **Telegram** в реальном времени — с возможностью отвечать обратно.
 
@@ -99,24 +118,27 @@ Known chats: {100: 'Dev Team', 99: 'DM:55', -758: 'Новости'}
 ### Docker (рекомендуется для сервера)
 
 ```bash
-git clone git@github.com:Aist/max2tg.git max2tg
+git clone https://github.com/Kolx0zHik/max2tg-home.git max2tg
 cd max2tg
 cp .env.example .env
-# отредактируйте .env
+mkdir -p routes
+cp routes.example.yml routes/routes.yml
+# отредактируйте .env и routes/routes.yml
 
-docker-compose up -d
+docker compose up -d
 ```
 
 Готовый образ публикуется GitHub Actions в GHCR:
 
 ```bash
-docker pull ghcr.io/aist/max2tg:latest
+docker pull ghcr.io/kolx0zhik/max2tg-home:latest
 docker run -d \
   --name max2tg \
   --restart unless-stopped \
   --env-file .env \
   -v "$(pwd)/logs:/app/logs" \
-  ghcr.io/aist/max2tg:latest
+  -v "$(pwd)/routes:/app/routes" -e ROUTES_FILE=/app/routes/routes.yml \
+  ghcr.io/kolx0zhik/max2tg-home:latest
 ```
 
 Workflow публикует образ на push в `main` и при ручном запуске. Основные теги образа: `latest` и `sha-<commit>`.
@@ -394,24 +416,27 @@ It's a `{chat ID: name}` dict of every chat on the account - find the name you n
 ### Docker (recommended for servers)
 
 ```bash
-git clone git@github.com:Aist/max2tg.git max2tg
+git clone https://github.com/Kolx0zHik/max2tg-home.git max2tg
 cd max2tg
 cp .env.example .env
-# edit .env
+mkdir -p routes
+cp routes.example.yml routes/routes.yml
+# edit .env and routes/routes.yml
 
-docker-compose up -d
+docker compose up -d
 ```
 
 The prebuilt image is published by GitHub Actions to GHCR:
 
 ```bash
-docker pull ghcr.io/aist/max2tg:latest
+docker pull ghcr.io/kolx0zhik/max2tg-home:latest
 docker run -d \
   --name max2tg \
   --restart unless-stopped \
   --env-file .env \
   -v "$(pwd)/logs:/app/logs" \
-  ghcr.io/aist/max2tg:latest
+  -v "$(pwd)/routes:/app/routes" -e ROUTES_FILE=/app/routes/routes.yml \
+  ghcr.io/kolx0zhik/max2tg-home:latest
 ```
 
 The workflow publishes the image on pushes to `main` and on manual runs. Main image tags are `latest` and `sha-<commit>`.

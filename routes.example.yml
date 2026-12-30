@@ -1,0 +1,11 @@
+telegram_chat_id: -1001234567890
+routes:
+  - name: Школа
+    max_chat_id: -123
+    telegram_topic_id: 15
+    reply_enabled: true
+    direct_enabled: true
+  - name: Дом
+    max_chat_id: -456
+    telegram_topic_id: 27
+    reply_enabled: false

@@ -1,4 +1,5 @@
 import asyncio
+from copy import copy
 import io
 import logging
 from typing import Sequence
@@ -23,6 +24,8 @@ def reply_keyboard(max_chat_id) -> InlineKeyboardMarkup:
 
 
 class TelegramSender:
+    _thread_id: int | None = None
+
     def __init__(
             self,
             token: str,
@@ -39,6 +42,11 @@ class TelegramSender:
         else:
             self._bot = Bot(token=token, request=request)
         self._chat_id = chat_id
+
+    def in_topic(self, thread_id: int):
+        scoped = copy(self)
+        scoped._thread_id = thread_id
+        return scoped
 
     @property
     def bot(self) -> Bot:
@@ -89,6 +97,7 @@ class TelegramSender:
         await self._retry(
             lambda: self._bot.send_message(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 text=text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=reply_markup,
@@ -100,6 +109,7 @@ class TelegramSender:
         await self._retry(
             lambda: self._bot.send_photo(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 photo=InputFile(io.BytesIO(data), filename=filename),
                 caption=caption or None,
                 parse_mode=ParseMode.HTML,
@@ -112,6 +122,7 @@ class TelegramSender:
         await self._retry(
             lambda: self._bot.send_document(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 document=InputFile(io.BytesIO(data), filename=filename),
                 caption=caption or None,
                 parse_mode=ParseMode.HTML,
@@ -124,6 +135,7 @@ class TelegramSender:
         result = await self._retry(
             lambda: self._bot.send_video(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 video=InputFile(io.BytesIO(data), filename=filename),
                 caption=caption or None,
                 parse_mode=ParseMode.HTML,
@@ -137,6 +149,7 @@ class TelegramSender:
         result = await self._retry(
             lambda: self._bot.send_voice(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 voice=InputFile(io.BytesIO(data), filename="voice.ogg"),
                 caption=caption or None,
                 parse_mode=ParseMode.HTML,
@@ -148,6 +161,7 @@ class TelegramSender:
             await self._retry(
                 lambda: self._bot.send_audio(
                     chat_id=self._chat_id,
+                    message_thread_id=self._thread_id,
                     audio=InputFile(io.BytesIO(data), filename="audio.m4a"),
                     caption=caption or None,
                     parse_mode=ParseMode.HTML,
@@ -159,6 +173,7 @@ class TelegramSender:
         await self._retry(
             lambda: self._bot.send_sticker(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 sticker=InputFile(io.BytesIO(data), filename="sticker.webp"),
                 reply_markup=reply_markup,
             )
@@ -174,6 +189,7 @@ class TelegramSender:
         await self._retry(
             lambda: self._bot.send_poll(
                 chat_id=self._chat_id,
+                message_thread_id=self._thread_id,
                 question=question,
                 options=options,
                 question_parse_mode=ParseMode.HTML,

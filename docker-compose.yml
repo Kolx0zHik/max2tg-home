@@ -1,27 +1,14 @@
-version: '3.5'
-
 services:
   max2tg:
-    build: .
+    image: ghcr.io/kolx0zhik/max2tg-home:latest
     restart: unless-stopped
+    env_file: .env
     environment:
-      MAX_TOKEN:
-      MAX_DEVICE_ID:
-      MAX_CHAT_IDS:
-      MAX_EXCLUDE_CHAT_IDS:
-      MAX_PROXY:
-      TG_BOT_TOKEN:
-      TG_CHAT_ID:
-      TG_PROXY:
-      TG_READ_TIMEOUT:
-      TG_WRITE_TIMEOUT:
-      TG_MEDIA_WRITE_TIMEOUT:
-      TG_BASE_URL:
-      DEBUG:
-      REPLY_ENABLED:
+      ROUTES_FILE: /app/routes/routes.yml
       LOG_DIR: /app/logs
     volumes:
       - ./logs:/app/logs
+      - ./routes:/app/routes
     ulimits:
       nproc: 65535
       nofile:

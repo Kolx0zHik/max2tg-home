@@ -13,6 +13,7 @@ from app.config import load_settings
 from app.max_listener import create_max_client
 from app.tg_handler import build_tg_app, stop_media_groups
 from app.tg_sender import TelegramSender
+from app.topics import Topics
 
 threading.stack_size(524288)
 
@@ -105,6 +106,10 @@ async def main():
     if settings.max_exclude_chat_ids:
         log.info("Excluding Max chats: %s", settings.max_exclude_chat_ids)
 
+    topics = None
+    if "ROUTES_FILE" in os.environ:
+        topics = Topics(os.environ["ROUTES_FILE"], settings.tg_chat_id, settings.max_chat_ids,
+                        settings.max_exclude_chat_ids)
     sender = TelegramSender(
         settings.tg_bot_token,
         settings.tg_chat_id,
@@ -115,20 +120,24 @@ async def main():
         base_url=settings.tg_base_url,
     )
     await sender.start()
+    if topics is not None:
+        await topics.start(sender.bot)
 
     client = create_max_client(
         settings.max_token, settings.max_device_id, sender, settings.max_chat_ids,
         debug=settings.debug, reply_enabled=settings.reply_enabled, proxy_url=settings.max_proxy,
         exclude_chat_ids=settings.max_exclude_chat_ids,
+        **({"topics": topics} if topics is not None else {}),
     )
 
     tg_app = None
     if settings.reply_enabled:
         tg_app = build_tg_app(settings.tg_bot_token, client, settings.tg_chat_id,
                               proxy_url=settings.tg_proxy, read_timeout=settings.tg_read_timeout, write_timeout=settings.tg_write_timeout,
-                              base_url=settings.tg_base_url)
+                              base_url=settings.tg_base_url, **({"topics": topics} if topics is not None else {}))
         await tg_app.initialize()
-        await _register_chat_picker_command(tg_app.bot)
+        if topics is None:
+            await _register_chat_picker_command(tg_app.bot)
         await tg_app.start()
         await tg_app.updater.start_polling(
             drop_pending_updates=True,
