@@ -153,3 +153,24 @@ async def test_delegate_photo_and_revoke(config):
     cmd.text = "/revoke"
     await topics.access_command(NS(message=cmd), ctx)
     assert not load(config).senders
+
+
+@pytest.mark.parametrize("count", [3, 4])
+async def test_pair_only_once(config, count):
+    config.write_text("pair_only_member: true\n" + config.read_text())
+    topics = load(config)
+    bot = NS(id=5, get_chat_member=AsyncMock(), get_chat_administrators=AsyncMock(),
+             get_chat_member_count=AsyncMock(return_value=count))
+    bot.get_chat_administrators.return_value = [NS(status="creator", user=NS(id=4, is_bot=False))]
+    guest = NS(id=11, is_bot=False)
+    bot.get_chat_member.return_value = NS(user=guest, status="member")
+    msg = NS(chat_id=-1001, is_topic_message=True, message_thread_id=17, sender_chat=None,
+             from_user=guest, reply_to_message=None, text=None)
+    assert not await topics.authorized(msg, bot)
+    assert (await topics.reply_target(msg, bot) is not None) == (count == 3)
+    assert load(config).senders == ({11} if count == 3 else set())
+    guest.id = 12
+    bot.get_chat_member_count.return_value = 3
+    assert await load(config).reply_target(msg, bot) is None
+    topics._save_senders(set())
+    assert not load(config).pair_only_member
