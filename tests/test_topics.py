@@ -155,22 +155,30 @@ async def test_delegate_photo_and_revoke(config):
     assert not load(config).senders
 
 
-@pytest.mark.parametrize("count", [3, 4])
-async def test_pair_only_once(config, count):
-    config.write_text("pair_only_member: true\n" + config.read_text())
+@pytest.mark.parametrize("photo", [True, False])
+async def test_all_members_send_without_enrollment(config, photo):
+    config.write_text("allow_all_members: true\n" + config.read_text())
     topics = load(config)
-    bot = NS(id=5, get_chat_member=AsyncMock(), get_chat_administrators=AsyncMock(),
-             get_chat_member_count=AsyncMock(return_value=count))
-    bot.get_chat_administrators.return_value = [NS(status="creator", user=NS(id=4, is_bot=False))]
+    bot = NS(id=5, get_chat_member=AsyncMock())
     guest = NS(id=11, is_bot=False)
     bot.get_chat_member.return_value = NS(user=guest, status="member")
-    msg = NS(chat_id=-1001, is_topic_message=True, message_thread_id=17, sender_chat=None,
-             from_user=guest, reply_to_message=None, text=None)
+    chat = NS(id=-1001, type="supergroup")
+    msg = NS(chat=chat, chat_id=chat.id, is_topic_message=True, message_thread_id=17, sender_chat=None,
+             from_user=guest, reply_to_message=None, text=None if photo else "hello",
+             media_group_id=None, caption=None, photo=[object()] if photo else [], reply_text=AsyncMock())
+    client = AsyncMock()
+    ctx = NS(bot=bot, bot_data={"topics": topics, "max_client": client}, user_data={})
+    for uid in (11, 12, 13):
+        guest.id = uid
+        with patch("app.tg_handler._download_media", return_value=b"image"):
+            await _topic_reply(NS(message=msg, effective_chat=chat, update_id=uid), ctx)
+    assert client.send_message.await_count == 3
+    assert client.upload_photo.await_count == (3 if photo else 0)
+    assert not topics.access_path.exists()
+    bot.get_chat_member.assert_not_awaited()
     assert not await topics.authorized(msg, bot)
-    assert (await topics.reply_target(msg, bot) is not None) == (count == 3)
-    assert load(config).senders == ({11} if count == 3 else set())
-    guest.id = 12
-    bot.get_chat_member_count.return_value = 3
-    assert await load(config).reply_target(msg, bot) is None
-    topics._save_senders(set())
-    assert not load(config).pair_only_member
+    guest.is_bot = True
+    assert await topics.reply_target(msg, bot) is None
+    guest.is_bot = False
+    msg.chat_id = -999
+    assert await topics.reply_target(msg, bot) is None

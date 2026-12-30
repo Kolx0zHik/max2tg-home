@@ -35,13 +35,13 @@ class Topics:
         self.lock = asyncio.Lock()
         self.path = Path(path).with_name(f"topics-{self.group}.json")
         self.access_path = self.path.with_name(f"senders-{self.group}.json")
-        ids = json.loads(self.access_path.read_text()) if self.access_path.exists() else []
+        self.allow_all_members = config.get("allow_all_members") is True
+        ids = []
+        if not self.allow_all_members and self.access_path.exists():
+            ids = json.loads(self.access_path.read_text())
         if not isinstance(ids, list) or not all(_integer(i) and i > 0 for i in ids):
             raise ValueError("Invalid Telegram sender list")
         self.senders = set(ids)
-        # A persisted list, including an empty one after /revoke, closes enrollment.
-        self.pair_only_member = (config.get("pair_only_member") is True
-                                 and not self.access_path.exists())
         saved = json.loads(self.path.read_text()) if self.path.exists() else {}
         if not isinstance(saved, dict):
             raise ValueError("Invalid topic state")
@@ -115,22 +115,6 @@ class Topics:
         tmp.write_text(json.dumps(sorted(updated)), encoding="utf-8")
         os.replace(tmp, self.access_path)
         self.senders = updated
-        self.pair_only_member = False
-
-    async def _pair(self, bot, uid):
-        async with self.lock:
-            if not self.pair_only_member:
-                return uid in self.senders
-            admins = await bot.get_chat_administrators(self.group)
-            owners = [m.user.id for m in admins if m.status == "creator" and not m.user.is_bot]
-            count = await bot.get_chat_member_count(self.group)
-            if count != 3 or len(owners) != 1 or uid in (owners[0], bot.id):
-                self._save_senders(set())
-                log.warning("Automatic pairing cancelled: unexpected group composition")
-                return False
-            self._save_senders({uid})
-            log.info("Paired sole additional group member")
-            return True
 
     async def authorized(self, message, bot, *, owner_only=True):
         user = message.from_user
@@ -138,6 +122,8 @@ class Topics:
                 or not message.message_thread_id or message.message_thread_id <= 1
                 or message.sender_chat or not user or user.is_bot):
             return False
+        if self.allow_all_members and not owner_only:
+            return True
         try:
             member = await bot.get_chat_member(self.group, user.id)
             if member.user.id != user.id:
@@ -146,7 +132,7 @@ class Topics:
                 return True
             if owner_only or member.status not in ("member", "administrator"):
                 return False
-            return user.id in self.senders or (self.pair_only_member and await self._pair(bot, user.id))
+            return user.id in self.senders
         except (TelegramError, OSError):
             log.warning("Cannot verify forum membership; request denied")
             return False
@@ -154,6 +140,9 @@ class Topics:
     async def access_command(self, update, context):
         message = update.message
         if not message or not await self.authorized(message, context.bot):
+            return
+        if self.allow_all_members:
+            await message.reply_text("Отправка разрешена всей группе. Список отправителей отключён.")
             return
         parent = message.reply_to_message
         target = parent.from_user if parent else None
